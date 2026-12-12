@@ -1,17 +1,15 @@
-import Darwin
 import Foundation
 
 /// Per-process network throughput, read from `/usr/bin/nettop`, which needs no
 /// admin rights and covers every process (including system ones).
 ///
-/// A single nettop run takes a few seconds to start, too slow to call on every
-/// refresh, so nettop runs continuously and streams one sample per second.
-/// Two details matter:
-/// - nettop only flushes its output promptly when writing to a terminal, so it
-///   gets a pseudo-terminal instead of a pipe.
-/// - nettop is not killed when its parent dies, so each run is limited to
-///   `samplesPerRun` samples and then restarted. If the app crashes or is force
-///   quit, the leftover nettop exits on its own within that many seconds.
+/// Measured on macOS 27: a one-shot `nettop -L 1` takes about 5 seconds but
+/// only ~0.02 s of CPU, while nettop's continuous mode burns more than a full
+/// core. So instead of one long-running nettop, a one-shot run is started every
+/// `launchInterval` seconds (two overlap at any time). nettop reports running
+/// totals, so each finished run gives a fresh snapshot and rates come from the
+/// difference between consecutive snapshots. Every run ends on its own, so
+/// nothing is left behind if the app crashes.
 final class NetworkSampler: @unchecked Sendable {
     struct Rate {
         let receivedPerSecond: Double
@@ -21,189 +19,136 @@ final class NetworkSampler: @unchecked Sendable {
 
     static let shared = NetworkSampler()
 
-    private let samplesPerRun = 30
+    private let launchInterval: TimeInterval = 2.5
+    private let maxConcurrentRuns = 2
     private let queue = DispatchQueue(label: "TaskManager.NetworkSampler")
 
     // Guarded by `lock`: read from the main thread, written on `queue`.
     private let lock = NSLock()
     private var latestRates: [pid_t: Rate] = [:]
     private var latestUpdate: Date?
-    private var isStopped = false
-    private var process: Process?
 
     // Only touched on `queue`.
-    private var pending = Data()
-    private var currentSample: [pid_t: (received: UInt64, sent: UInt64)] = [:]
-    private var previousSample: [pid_t: (received: UInt64, sent: UInt64)] = [:]
-    private var previousSampleTime: Date?
-    private var readSource: DispatchSourceRead?
-    private var launchTime = Date.distantPast
+    private var timer: DispatchSourceTimer?
+    private var runs: [UUID: Process] = [:]
+    private var previousTotals: [pid_t: (received: UInt64, sent: UInt64)] = [:]
+    private var previousLaunch: Date?
 
     private init() {}
 
     func start() {
-        lock.lock()
-        let alreadyRunning = process != nil
-        isStopped = false
-        lock.unlock()
-        guard !alreadyRunning else { return }
-        queue.async { self.launch() }
+        queue.async {
+            guard self.timer == nil else { return }
+            let timer = DispatchSource.makeTimerSource(queue: self.queue)
+            timer.schedule(deadline: .now(), repeating: self.launchInterval)
+            timer.setEventHandler { [weak self] in self?.launchRun() }
+            self.timer = timer
+            timer.resume()
+        }
     }
 
-    /// Call when the app quits so nettop doesn't linger.
+    /// Call when the app quits so no nettop is left running.
     func stop() {
-        lock.lock()
-        isStopped = true
-        let running = process
-        process = nil
-        lock.unlock()
-        running?.terminate()
+        queue.sync {
+            timer?.cancel()
+            timer = nil
+            for run in runs.values where run.isRunning {
+                run.terminate()
+            }
+            runs.removeAll()
+        }
     }
 
     /// Latest bytes-per-second by PID, or nil while no fresh data is
-    /// available (nettop missing, failing or still starting).
+    /// available (nettop missing, failing, or the first two runs not done yet).
     func snapshot() -> [pid_t: Rate]? {
         lock.lock()
         defer { lock.unlock() }
-        guard let latestUpdate, Date().timeIntervalSince(latestUpdate) < 5 else { return nil }
+        guard let latestUpdate, Date().timeIntervalSince(latestUpdate) < 4 * launchInterval else { return nil }
         return latestRates
     }
 
-    // MARK: Running nettop
+    // MARK: Runs
 
-    private func launch() {
-        lock.lock()
-        let stopped = isStopped
-        lock.unlock()
-        guard !stopped else { return }
-
-        let master = posix_openpt(O_RDWR | O_NOCTTY)
-        guard master >= 0 else { return }
-        guard grantpt(master) == 0, unlockpt(master) == 0, let slaveName = ptsname(master) else {
-            close(master)
-            return
-        }
-        let slave = open(slaveName, O_RDWR | O_NOCTTY)
-        guard slave >= 0 else {
-            close(master)
-            return
-        }
-        _ = fcntl(master, F_SETFL, fcntl(master, F_GETFL) | O_NONBLOCK)
+    private func launchRun() {
+        guard runs.count < maxConcurrentRuns else { return }
 
         let nettop = Process()
         nettop.executableURL = URL(fileURLWithPath: "/usr/bin/nettop")
-        nettop.arguments = ["-P", "-L", String(samplesPerRun), "-s", "1", "-x", "-J", "bytes_in,bytes_out"]
-        let slaveHandle = FileHandle(fileDescriptor: slave, closeOnDealloc: true)
-        nettop.standardOutput = slaveHandle
+        nettop.arguments = ["-P", "-L", "1", "-x", "-J", "bytes_in,bytes_out"]
+        let output = Pipe()
+        nettop.standardOutput = output
         nettop.standardError = FileHandle.nullDevice
         nettop.standardInput = FileHandle.nullDevice
-        nettop.terminationHandler = { [weak self] _ in
-            self?.queue.async { self?.didExit() }
-        }
-
-        // Read with read(2): FileHandle.availableData throws an Objective-C
-        // exception on the EIO a pseudo-terminal returns once nettop exits.
-        let source = DispatchSource.makeReadSource(fileDescriptor: master, queue: queue)
-        source.setEventHandler { [weak self] in
-            var chunk = [UInt8](repeating: 0, count: 16_384)
-            let count = read(master, &chunk, chunk.count)
-            if count > 0 {
-                self?.consume(chunk[0..<count])
-            } else if count == 0 || (errno != EAGAIN && errno != EINTR) {
-                source.cancel()
-            }
-        }
-        source.setCancelHandler {
-            close(master)
-        }
 
         do {
             try nettop.run()
         } catch {
-            try? slaveHandle.close()
-            close(master)
             return
         }
-        try? slaveHandle.close() // nettop holds its own copy.
+        let id = UUID()
+        let launched = Date()
+        runs[id] = nettop
 
-        lock.lock()
-        process = nettop
-        lock.unlock()
-        launchTime = Date()
-        pending.removeAll()
-        currentSample.removeAll()
-        readSource = source
-        source.resume()
-    }
-
-    private func didExit() {
-        readSource?.cancel()
-        readSource = nil
-
-        lock.lock()
-        process = nil
-        let stopped = isStopped
-        lock.unlock()
-        guard !stopped else { return }
-
-        // A run that dies right away means nettop is failing: retry slowly.
-        let delay: TimeInterval = Date().timeIntervalSince(launchTime) < 5 ? 30 : 0.2
-        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
-            self?.launch()
-        }
-    }
-
-    // MARK: Parsing
-
-    /// nettop prints one block per sample: a header line ",bytes_in,bytes_out,"
-    /// followed by one "name.pid,received,sent," line per process. Values are
-    /// running totals, so rates come from the difference between samples.
-    private func consume<Bytes: Sequence>(_ bytes: Bytes) where Bytes.Element == UInt8 {
-        pending.append(contentsOf: bytes)
-        while let newline = pending.firstIndex(of: 0x0A) {
-            let line = String(decoding: pending[pending.startIndex..<newline], as: UTF8.self)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            pending.removeSubrange(pending.startIndex...newline)
-            handle(line)
-        }
-    }
-
-    private func handle(_ line: String) {
-        if line.hasPrefix(",") {
-            finishSample()
-            return
-        }
-        let fields = line.split(separator: ",", omittingEmptySubsequences: false)
-        guard fields.count >= 3,
-              let dot = fields[0].lastIndex(of: "."),
-              let pid = pid_t(fields[0][fields[0].index(after: dot)...]),
-              let received = UInt64(fields[1]),
-              let sent = UInt64(fields[2]) else { return }
-        currentSample[pid] = (received, sent)
-    }
-
-    private func finishSample() {
-        guard !currentSample.isEmpty else { return }
-        let now = Date()
-        if let previousSampleTime {
-            let seconds = now.timeIntervalSince(previousSampleTime)
-            if seconds > 0.2 {
-                var rates: [pid_t: Rate] = [:]
-                for (pid, totals) in currentSample {
-                    guard let before = previousSample[pid] else { continue }
-                    // Totals only grow; a drop means the counters were reset.
-                    let received = totals.received >= before.received ? totals.received - before.received : 0
-                    let sent = totals.sent >= before.sent ? totals.sent - before.sent : 0
-                    rates[pid] = Rate(receivedPerSecond: Double(received) / seconds, sentPerSecond: Double(sent) / seconds)
+        // Read on another thread so a large output can never fill the pipe and
+        // block nettop; EOF arrives when nettop exits.
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            nettop.waitUntilExit()
+            let succeeded = nettop.terminationReason == .exit && nettop.terminationStatus == 0
+            self?.queue.async {
+                guard let self else { return }
+                self.runs[id] = nil
+                if succeeded {
+                    self.record(Self.parse(data), launchedAt: launched)
                 }
-                lock.lock()
-                latestRates = rates
-                latestUpdate = now
-                lock.unlock()
             }
         }
-        previousSample = currentSample
-        previousSampleTime = now
-        currentSample.removeAll(keepingCapacity: true)
+    }
+
+    /// Turns a new snapshot of running totals into rates against the previous one.
+    private func record(_ totals: [pid_t: (received: UInt64, sent: UInt64)], launchedAt launched: Date) {
+        guard !totals.isEmpty else { return }
+        // Runs overlap; ignore one that finishes after a newer run's result.
+        if let previousLaunch, launched <= previousLaunch { return }
+        defer {
+            previousTotals = totals
+            previousLaunch = launched
+        }
+        guard let previousLaunch else { return }
+
+        // Every run takes the same time, so the gap between launches is the
+        // gap between the moments they measured.
+        let seconds = launched.timeIntervalSince(previousLaunch)
+        guard seconds > 0.5 else { return }
+
+        var rates: [pid_t: Rate] = [:]
+        for (pid, now) in totals {
+            guard let before = previousTotals[pid] else { continue }
+            // Totals only grow; a drop means the counters were reset.
+            let received = now.received >= before.received ? now.received - before.received : 0
+            let sent = now.sent >= before.sent ? now.sent - before.sent : 0
+            rates[pid] = Rate(receivedPerSecond: Double(received) / seconds, sentPerSecond: Double(sent) / seconds)
+        }
+        lock.lock()
+        latestRates = rates
+        latestUpdate = Date()
+        lock.unlock()
+    }
+
+    /// nettop's CSV: a header ",bytes_in,bytes_out," then one
+    /// "name.pid,received,sent," line per process (names may contain dots).
+    static func parse(_ data: Data) -> [pid_t: (received: UInt64, sent: UInt64)] {
+        var totals: [pid_t: (received: UInt64, sent: UInt64)] = [:]
+        for line in String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline) {
+            let fields = line.split(separator: ",", omittingEmptySubsequences: false)
+            guard fields.count >= 3,
+                  let dot = fields[0].lastIndex(of: "."),
+                  let pid = pid_t(fields[0][fields[0].index(after: dot)...]),
+                  let received = UInt64(fields[1].trimmingCharacters(in: .whitespaces)),
+                  let sent = UInt64(fields[2].trimmingCharacters(in: .whitespaces)) else { continue }
+            totals[pid] = (received, sent)
+        }
+        return totals
     }
 }
