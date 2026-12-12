@@ -41,6 +41,11 @@ struct StartupItem: Identifiable {
     /// The program it launches no longer exists (usually left over from an uninstalled app).
     let isProgramMissing: Bool
 
+    /// Defines no program at all, so launchd can't run it.
+    var hasNoProgram: Bool { isReadable && program == nil }
+    /// Left over or invalid: launching it can't work.
+    var isBroken: Bool { isProgramMissing || hasNoProgram }
+
     var id: String { plistPath }
     var isEnabled: Bool { !(overrideDisabled ?? disabledInPlist) }
     /// Daemons live in the system domain and need admin rights to change.
@@ -49,6 +54,7 @@ struct StartupItem: Identifiable {
     var statusText: String {
         guard isReadable else { return "Unreadable" }
         if isProgramMissing { return isEnabled ? "Program missing" : "Missing, disabled" }
+        if hasNoProgram { return isEnabled ? "No program" : "No program, disabled" }
         return isEnabled ? "Enabled" : "Disabled"
     }
     var ownerAppText: String { ownerAppName ?? "—" }
@@ -120,7 +126,10 @@ enum StartupScanner {
                 if plist == nil { unreadable += 1 }
                 let values = plist ?? [:]
                 let label = values["Label"] as? String ?? (file as NSString).deletingPathExtension
-                let program = values["Program"] as? String ?? (values["ProgramArguments"] as? [String])?.first
+                // BundleProgram is relative to the owning app bundle, so it isn't checked for existence.
+                let program = values["Program"] as? String
+                    ?? (values["ProgramArguments"] as? [String])?.first
+                    ?? values["BundleProgram"] as? String
                 let keepAlive: StartupItem.KeepAlive
                 if let flag = values["KeepAlive"] as? Bool {
                     keepAlive = flag ? .always : .no
@@ -158,9 +167,9 @@ enum StartupScanner {
                 ))
             }
         }
-        let missing = items.filter { $0.isProgramMissing && $0.isEnabled }.count
-        if missing > 0 {
-            warnings.append("\(missing) item(s) launch a program that no longer exists, usually left over from an uninstalled app. They can be disabled.")
+        let broken = items.filter { $0.isBroken && $0.isEnabled }.count
+        if broken > 0 {
+            warnings.append("\(broken) item(s) are broken: their program is missing or not defined, usually left over from an uninstalled app. They can be disabled.")
         }
         if unreadable > 0 {
             warnings.append("\(unreadable) startup file(s) couldn't be read and are marked Unreadable.")

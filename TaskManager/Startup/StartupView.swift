@@ -152,7 +152,7 @@ struct StartupView: View {
     }
 
     private func statusColor(_ item: StartupItem) -> Color {
-        if item.isProgramMissing && item.isEnabled { return .red }
+        if item.isBroken && item.isEnabled { return .red }
         return item.isEnabled ? .primary : .secondary
     }
 
