@@ -39,17 +39,38 @@ struct StartupView: View {
     private func table(_ rows: [StartupItem]) -> some View {
         Table(rows, selection: $selection, sortOrder: $sortOrder) {
             TableColumn("Name", value: \.label) { item in
-                Text(item.label)
-                    .lineLimit(1)
-                    .foregroundStyle(item.isEnabled ? Color.primary : Color.secondary)
+                HStack(spacing: 6) {
+                    if let path = item.ownerAppPath, let icon = store.appIcons[path] {
+                        Image(nsImage: icon)
+                            .resizable()
+                            .frame(width: 16, height: 16)
+                    } else {
+                        Image(systemName: "gearshape")
+                            .foregroundStyle(.secondary)
+                            .frame(width: 16, height: 16)
+                    }
+                    Text(item.label)
+                        .lineLimit(1)
+                        .foregroundStyle(item.isEnabled ? Color.primary : Color.secondary)
+                }
             }
-            .width(min: 200, ideal: 300)
+            .width(min: 200, ideal: 280)
+
+            TableColumn("App", value: \.ownerAppText) { item in
+                Text(item.ownerAppText).lineLimit(1)
+            }
+            .width(min: 80, ideal: 140)
+
+            TableColumn("Publisher", value: \.publisherText) { item in
+                Text(item.publisherText).lineLimit(1)
+            }
+            .width(min: 80, ideal: 120)
 
             TableColumn("Status", value: \.statusText) { item in
                 Text(item.statusText)
-                    .foregroundStyle(item.isEnabled ? Color.primary : Color.secondary)
+                    .foregroundStyle(statusColor(item))
             }
-            .width(min: 60, ideal: 70)
+            .width(min: 60, ideal: 90)
 
             TableColumn("Starts", value: \.startsText) { item in
                 Text(item.startsText)
@@ -128,6 +149,11 @@ struct StartupView: View {
             .help(toggleHelp(for: selected))
         }
         .padding(8)
+    }
+
+    private func statusColor(_ item: StartupItem) -> Color {
+        if item.isProgramMissing && item.isEnabled { return .red }
+        return item.isEnabled ? .primary : .secondary
     }
 
     private func toggleHelp(for item: StartupItem?) -> String {

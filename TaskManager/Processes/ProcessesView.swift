@@ -95,7 +95,7 @@ struct ProcessesView: View {
         HStack(spacing: 16) {
             Label("CPU \(Format.percent(monitor.cpuUsage))", systemImage: "cpu")
             Label("Memory \(Format.percent(monitor.memoryPercent))", systemImage: "memorychip")
-            Label("GPU \(store.gpuUtilization.map(Format.percent) ?? "—")", systemImage: "cpu.fill")
+            Label("GPU \(monitor.gpuUsage.map(Format.percent) ?? "—")", systemImage: "cpu.fill")
             Label("\(tree.processCount) processes", systemImage: "square.stack.3d.up")
             Spacer()
             TextField("Search name or PID", text: $search)

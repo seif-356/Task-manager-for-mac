@@ -15,14 +15,18 @@ A Windows-style Task Manager for macOS, written in SwiftUI.
 - Flat list of every process with PID and user, filterable and sortable.
 
 **Performance**
-- 60-second live graphs for CPU, memory and network.
+- 60-second live graphs for CPU, memory, disk (all physical drives), network and GPU.
 - CPU model, core layout (performance + efficiency) and up time.
 - Memory in use, available, wired and compressed.
 
 **Startup Items**
 - Background jobs that start at login or boot, read from `~/Library/LaunchAgents`, `/Library/LaunchAgents` and `/Library/LaunchDaemons`.
+- Shows which **app** installed each item and its **publisher** (from the program's code signature), and flags items whose program no longer exists (leftovers from uninstalled apps).
 - Disable or enable your user's agents (uses `launchctl disable/enable`, takes effect at next login).
 - Shortcut to System Settings › Login Items.
+
+**Shortcut**
+- Press **Ctrl+Shift+Esc** anywhere to bring up Task Manager, like on Windows. Closing the window keeps the app running in the background (sampling pauses) so the shortcut works instantly; quit with ⌘Q. Turn on **Task Manager › Open at Login** to have the shortcut available after every restart.
 
 ## Install (no Xcode needed)
 

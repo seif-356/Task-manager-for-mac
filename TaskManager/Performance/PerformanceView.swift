@@ -7,7 +7,9 @@ struct PerformanceView: View {
     enum Resource: String, CaseIterable, Identifiable {
         case cpu = "CPU"
         case memory = "Memory"
+        case disk = "Disk"
         case network = "Network"
+        case gpu = "GPU"
         var id: Self { self }
     }
 
@@ -43,7 +45,7 @@ struct PerformanceView: View {
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
             }
-            Sparkline(values: sparklineValues(resource), maxValue: resource == .network ? nil : 100, color: color(resource))
+            Sparkline(values: sparklineValues(resource), maxValue: isRate(resource) ? nil : 100, color: color(resource))
                 .frame(height: 30)
         }
         .padding(.vertical, 4)
@@ -53,15 +55,24 @@ struct PerformanceView: View {
         switch resource {
         case .cpu: return Format.percent(monitor.cpuUsage)
         case .memory: return Format.percent(monitor.memoryPercent)
+        case .disk: return Format.rate(monitor.diskReadRate + monitor.diskWriteRate)
         case .network: return "↓ " + Format.rate(monitor.receiveRate)
+        case .gpu: return monitor.gpuUsage.map(Format.percent) ?? "—"
         }
+    }
+
+    /// Byte-rate resources scale to their data; percentages to 100.
+    private func isRate(_ resource: Resource) -> Bool {
+        resource == .disk || resource == .network
     }
 
     private func sparklineValues(_ resource: Resource) -> [Double] {
         switch resource {
         case .cpu: return monitor.cpuHistory
         case .memory: return monitor.memoryHistory
+        case .disk: return zip(monitor.diskReadHistory, monitor.diskWriteHistory).map { $0 + $1 }
         case .network: return monitor.receiveHistory
+        case .gpu: return monitor.gpuHistory
         }
     }
 
@@ -69,7 +80,9 @@ struct PerformanceView: View {
         switch resource {
         case .cpu: return .blue
         case .memory: return .purple
+        case .disk: return .green
         case .network: return .orange
+        case .gpu: return .pink
         }
     }
 
@@ -80,7 +93,9 @@ struct PerformanceView: View {
         switch resource {
         case .cpu: cpuDetail
         case .memory: memoryDetail
+        case .disk: diskDetail
         case .network: networkDetail
+        case .gpu: gpuDetail
         }
     }
 
@@ -134,6 +149,41 @@ struct PerformanceView: View {
             HStack(alignment: .top, spacing: 32) {
                 Stat(label: "Receive", value: Format.rate(monitor.receiveRate))
                 Stat(label: "Send", value: Format.rate(monitor.sendRate))
+            }
+        }
+    }
+
+    private var diskDetail: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            title("Disk", subtitle: "All physical drives")
+            HistoryChart(
+                series: [
+                    .init(name: "Read", values: monitor.diskReadHistory, color: .green),
+                    .init(name: "Write", values: monitor.diskWriteHistory, color: .mint),
+                ],
+                yMax: nil,
+                label: { Format.rate($0) }
+            )
+            .frame(height: 260)
+            HStack(alignment: .top, spacing: 32) {
+                Stat(label: "Read", value: Format.rate(monitor.diskReadRate))
+                Stat(label: "Write", value: Format.rate(monitor.diskWriteRate))
+            }
+        }
+    }
+
+    private var gpuDetail: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            title("GPU", subtitle: monitor.cpuName)
+            HistoryChart(
+                series: [.init(name: "GPU", values: monitor.gpuHistory, color: .pink)],
+                yMax: 100,
+                label: { Format.percent($0) }
+            )
+            .frame(height: 260)
+            HStack(alignment: .top, spacing: 32) {
+                Stat(label: "Utilization", value: monitor.gpuUsage.map(Format.percent) ?? "—")
+                Stat(label: "Cores", value: monitor.gpuCores.map(String.init) ?? "—")
             }
         }
     }

@@ -1,6 +1,8 @@
+import AppKit
 import Darwin
 import Foundation
 import Observation
+import Security
 
 struct StartupItem: Identifiable {
     enum Kind: String {
@@ -31,6 +33,13 @@ struct StartupItem: Identifiable {
     let overrideDisabled: Bool?
     /// PID if launchd reports it running in your login session.
     let pid: Int?
+    /// The app that installed this item, when it can be worked out.
+    let ownerAppName: String?
+    let ownerAppPath: String?
+    /// Who signed the program, e.g. "Adobe Inc.", "Apple", "Not signed".
+    let publisher: String?
+    /// The program it launches no longer exists (usually left over from an uninstalled app).
+    let isProgramMissing: Bool
 
     var id: String { plistPath }
     var isEnabled: Bool { !(overrideDisabled ?? disabledInPlist) }
@@ -39,8 +48,11 @@ struct StartupItem: Identifiable {
 
     var statusText: String {
         guard isReadable else { return "Unreadable" }
+        if isProgramMissing { return isEnabled ? "Program missing" : "Missing, disabled" }
         return isEnabled ? "Enabled" : "Disabled"
     }
+    var ownerAppText: String { ownerAppName ?? "—" }
+    var publisherText: String { publisher ?? "—" }
     var programText: String { program ?? "—" }
 
     var startsText: String {
@@ -90,6 +102,7 @@ enum StartupScanner {
 
         var items: [StartupItem] = []
         var unreadable = 0
+        var publishers: [String: String] = [:] // Programs are often shared between items.
         for source in sources {
             let files: [String]
             do {
@@ -118,6 +131,13 @@ enum StartupScanner {
                 }
                 let isDaemon = source.kind == .systemDaemon
                 let otherTrigger = Self.otherTrigger(values)
+                let isProgramMissing = program.map { $0.hasPrefix("/") && !FileManager.default.fileExists(atPath: $0) } ?? false
+                let owner = Self.ownerApp(program: program, values: values)
+                var publisher: String?
+                if let program, program.hasPrefix("/"), !isProgramMissing {
+                    publisher = publishers[program] ?? Self.publisher(of: program)
+                    publishers[program] = publisher
+                }
 
                 items.append(StartupItem(
                     plistPath: path,
@@ -130,9 +150,17 @@ enum StartupScanner {
                     otherTrigger: otherTrigger,
                     disabledInPlist: values["Disabled"] as? Bool ?? false,
                     overrideDisabled: isDaemon ? systemOverrides?[label] : userOverrides?[label],
-                    pid: isDaemon ? nil : running?[label]
+                    pid: isDaemon ? nil : running?[label],
+                    ownerAppName: owner?.name,
+                    ownerAppPath: owner?.path,
+                    publisher: publisher,
+                    isProgramMissing: isProgramMissing
                 ))
             }
+        }
+        let missing = items.filter { $0.isProgramMissing && $0.isEnabled }.count
+        if missing > 0 {
+            warnings.append("\(missing) item(s) launch a program that no longer exists, usually left over from an uninstalled app. They can be disabled.")
         }
         if unreadable > 0 {
             warnings.append("\(unreadable) startup file(s) couldn't be read and are marked Unreadable.")
@@ -148,6 +176,64 @@ enum StartupScanner {
         if result.status == 0 { return nil }
         let message = result.error.isEmpty ? result.output : result.error
         return message.isEmpty ? "launchctl exited with status \(result.status)." : message
+    }
+
+    /// The app an item belongs to: the one it names in AssociatedBundleIdentifiers
+    /// (macOS 13+), or the app bundle its program lives in.
+    static func ownerApp(program: String?, values: [String: Any]) -> (name: String, path: String)? {
+        var bundleIDs: [String] = []
+        if let one = values["AssociatedBundleIdentifiers"] as? String {
+            bundleIDs = [one]
+        } else if let many = values["AssociatedBundleIdentifiers"] as? [String] {
+            bundleIDs = many
+        }
+        for bundleID in bundleIDs {
+            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+                return (url.deletingPathExtension().lastPathComponent, url.path)
+            }
+        }
+        // ".../Foo.app/Contents/..." -> the outermost app bundle.
+        if let program, let range = program.range(of: ".app/") {
+            let appPath = String(program[..<range.lowerBound]) + ".app"
+            if FileManager.default.fileExists(atPath: appPath) {
+                return (URL(fileURLWithPath: appPath).deletingPathExtension().lastPathComponent, appPath)
+            }
+        }
+        return nil
+    }
+
+    /// The signer of a program, from its code signature, like the Publisher
+    /// column on Windows: "Developer ID Application: Adobe Inc. (JQ525L2MZD)"
+    /// becomes "Adobe Inc.".
+    static func publisher(of path: String) -> String {
+        var staticCode: SecStaticCode?
+        guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &staticCode) == errSecSuccess,
+              let staticCode else { return "Unknown" }
+        var info: CFDictionary?
+        guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: UInt32(kSecCSSigningInformation)), &info) == errSecSuccess,
+              let details = info as? [String: Any] else { return "Unknown" }
+        guard let certificates = details[kSecCodeInfoCertificates as String] as? [SecCertificate],
+              let leaf = certificates.first,
+              let summary = SecCertificateCopySubjectSummary(leaf) as String? else { return "Not signed" }
+        return cleanPublisher(summary)
+    }
+
+    static func cleanPublisher(_ summary: String) -> String {
+        switch summary {
+        case "Software Signing": return "Apple"
+        case "Apple Mac OS Application Signing": return "Mac App Store"
+        default: break
+        }
+        var name = summary
+        for prefix in ["Developer ID Application: ", "Apple Development: ", "Apple Distribution: ", "Mac Developer: "]
+        where name.hasPrefix(prefix) {
+            name.removeFirst(prefix.count)
+        }
+        // Drop the team ID: "Adobe Inc. (JQ525L2MZD)" -> "Adobe Inc."
+        if name.hasSuffix(")"), let open = name.range(of: " (", options: .backwards) {
+            name = String(name[..<open.lowerBound])
+        }
+        return name
     }
 
     /// Launches that aren't at login: on a timer, on a calendar schedule, or
@@ -209,6 +295,8 @@ enum StartupScanner {
 final class StartupStore {
     private(set) var items: [StartupItem] = []
     private(set) var warnings: [String] = []
+    /// Icons of the apps that own items, by app path.
+    private(set) var appIcons: [String: NSImage] = [:]
     private(set) var isLoading = false
     var errorMessage: String?
 
@@ -230,6 +318,9 @@ final class StartupStore {
                 }.value
                 self.items = result.items
                 self.warnings = result.warnings
+                for path in Set(result.items.compactMap(\.ownerAppPath)) where self.appIcons[path] == nil {
+                    self.appIcons[path] = NSWorkspace.shared.icon(forFile: path)
+                }
             } while self.reloadRequested
             self.isLoading = false
         }

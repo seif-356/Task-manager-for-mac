@@ -56,6 +56,40 @@ enum GPUSampler {
         return foundAccelerator ? Snapshot(gpuNanosByPID: gpuNanosByPID, deviceUtilization: utilization) : nil
     }
 
+    /// Just the whole-GPU busy percentage (cheaper than `sample()`).
+    static func deviceUtilization() -> Double? {
+        var services: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOAccelerator"), &services) == KERN_SUCCESS else {
+            return nil
+        }
+        defer { IOObjectRelease(services) }
+        var utilization: Double?
+        while case let service = IOIteratorNext(services), service != 0 {
+            defer { IOObjectRelease(service) }
+            if let stats = property(service, "PerformanceStatistics") as? [String: Any],
+               let value = stats["Device Utilization %"] as? NSNumber {
+                utilization = max(utilization ?? 0, value.doubleValue)
+            }
+        }
+        return utilization
+    }
+
+    /// Number of GPU cores (e.g. 10 on an M5), if the GPU reports it.
+    static func coreCount() -> Int? {
+        var services: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOAccelerator"), &services) == KERN_SUCCESS else {
+            return nil
+        }
+        defer { IOObjectRelease(services) }
+        while case let service = IOIteratorNext(services), service != 0 {
+            defer { IOObjectRelease(service) }
+            if let cores = property(service, "gpu-core-count") as? NSNumber {
+                return cores.intValue
+            }
+        }
+        return nil
+    }
+
     /// "pid 409, WindowServer" -> 409
     static func pidFromCreator(_ creator: String) -> pid_t? {
         guard creator.hasPrefix("pid ") else { return nil }

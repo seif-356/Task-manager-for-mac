@@ -50,8 +50,6 @@ final class ProcessStore {
     }
 
     private(set) var processes: [ProcessRow] = []
-    /// Whole-GPU busy percentage, nil if unknown.
-    private(set) var gpuUtilization: Double?
 
     @ObservationIgnored private var previous: [pid_t: Counters] = [:]
     @ObservationIgnored private var previousGPU: [pid_t: UInt64] = [:]
@@ -80,6 +78,17 @@ final class ProcessStore {
                 try? await Task.sleep(for: .seconds(1.5))
             }
         }
+    }
+
+    /// Pauses sampling (the window is closed). The next refresh starts fresh
+    /// rather than averaging over the pause.
+    func stop() {
+        task?.cancel()
+        task = nil
+        NetworkSampler.shared.stop()
+        previous = [:]
+        previousGPU = [:]
+        previousTime = 0
     }
 
     /// The ~3 system calls per process run off the main thread;
@@ -190,7 +199,6 @@ final class ProcessStore {
         previous = counters
         previousGPU = gpuSample?.gpuNanosByPID ?? [:]
         previousTime = now
-        gpuUtilization = gpuSample?.deviceUtilization
         processes = rows
     }
 

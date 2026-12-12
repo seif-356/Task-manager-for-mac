@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import IOKit
 import Observation
 
 enum SystemInfo {
@@ -16,6 +17,36 @@ enum SystemInfo {
         var size = MemoryLayout<Int32>.size
         guard sysctlbyname(name, &value, &size, nil, 0) == 0 else { return nil }
         return Int(value)
+    }
+
+    /// Running read/write byte totals per physical drive, keyed by registry ID.
+    /// Disk images are skipped: their I/O is already counted on the drive that
+    /// holds the image file.
+    static func diskCounters() -> [UInt64: (read: UInt64, written: UInt64)] {
+        var result: [UInt64: (read: UInt64, written: UInt64)] = [:]
+        var drives: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOBlockStorageDriver"), &drives) == KERN_SUCCESS else {
+            return result
+        }
+        defer { IOObjectRelease(drives) }
+
+        while case let drive = IOIteratorNext(drives), drive != 0 {
+            defer { IOObjectRelease(drive) }
+            let searchParents = IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents)
+            if let connection = IORegistryEntrySearchCFProperty(drive, kIOServicePlane, "Protocol Characteristics" as CFString, kCFAllocatorDefault, searchParents) as? [String: Any],
+               connection["Physical Interconnect Location"] as? String == "File" {
+                continue
+            }
+            guard let stats = IORegistryEntryCreateCFProperty(drive, "Statistics" as CFString, kCFAllocatorDefault, 0)?
+                .takeRetainedValue() as? [String: Any] else { continue }
+            var entryID: UInt64 = 0
+            IORegistryEntryGetRegistryEntryID(drive, &entryID)
+            result[entryID] = (
+                (stats["Bytes (Read)"] as? NSNumber)?.uint64Value ?? 0,
+                (stats["Bytes (Write)"] as? NSNumber)?.uint64Value ?? 0
+            )
+        }
+        return result
     }
 
     /// Cumulative received/sent bytes per physical interface (en0, en1, ...).
@@ -64,6 +95,9 @@ final class SystemMonitor {
     private(set) var memoryHistory: [Double] = []
     private(set) var receiveHistory: [Double] = []
     private(set) var sendHistory: [Double] = []
+    private(set) var diskReadHistory: [Double] = []
+    private(set) var diskWriteHistory: [Double] = []
+    private(set) var gpuHistory: [Double] = []
 
     private(set) var cpuUsage: Double = 0
     private(set) var memoryUsed: UInt64 = 0
@@ -71,12 +105,17 @@ final class SystemMonitor {
     private(set) var memoryCompressed: UInt64 = 0
     private(set) var receiveRate: Double = 0
     private(set) var sendRate: Double = 0
+    private(set) var diskReadRate: Double = 0
+    private(set) var diskWriteRate: Double = 0
+    /// Whole-GPU busy percentage; nil if the GPU can't be read.
+    private(set) var gpuUsage: Double?
 
     let memoryTotal = ProcessInfo.processInfo.physicalMemory
     let cpuName = SystemInfo.string("machdep.cpu.brand_string") ?? "CPU"
     let performanceCores = SystemInfo.int("hw.perflevel0.physicalcpu")
     let efficiencyCores = SystemInfo.int("hw.perflevel1.physicalcpu")
     let logicalCores = ProcessInfo.processInfo.activeProcessorCount
+    let gpuCores = GPUSampler.coreCount()
 
     var memoryPercent: Double {
         memoryTotal == 0 ? 0 : Double(memoryUsed) / Double(memoryTotal) * 100
@@ -89,6 +128,8 @@ final class SystemMonitor {
     @ObservationIgnored private var previousTicks: CPUTicks?
     @ObservationIgnored private var previousNet: [String: (rx: UInt64, tx: UInt64)] = [:]
     @ObservationIgnored private var previousNetTime: UInt64 = 0
+    @ObservationIgnored private var previousDisk: [UInt64: (read: UInt64, written: UInt64)] = [:]
+    @ObservationIgnored private var previousDiskTime: UInt64 = 0
     @ObservationIgnored private var task: Task<Void, Never>?
 
     init() {
@@ -112,6 +153,52 @@ final class SystemMonitor {
         sampleCPU()
         sampleMemory()
         sampleNetwork()
+        sampleDisk()
+        sampleGPU()
+    }
+
+    /// Pauses sampling (the window is closed). The next sample starts fresh
+    /// rather than averaging over the pause.
+    func stop() {
+        task?.cancel()
+        task = nil
+        previousTicks = nil
+        previousNet = [:]
+        previousNetTime = 0
+        previousDisk = [:]
+        previousDiskTime = 0
+    }
+
+    private func sampleDisk() {
+        let now = DispatchTime.now().uptimeNanoseconds
+        let current = SystemInfo.diskCounters()
+        defer {
+            previousDisk = current
+            previousDiskTime = now
+        }
+        guard previousDiskTime != 0, now > previousDiskTime else { return }
+        let seconds = Double(now - previousDiskTime) / 1_000_000_000
+
+        var read: UInt64 = 0
+        var written: UInt64 = 0
+        // Only drives present in both samples: a drive plugged in since the
+        // last sample would otherwise add its whole history as one spike.
+        for (drive, totals) in current {
+            guard let before = previousDisk[drive] else { continue }
+            read += totals.read >= before.read ? totals.read - before.read : 0
+            written += totals.written >= before.written ? totals.written - before.written : 0
+        }
+        diskReadRate = Double(read) / seconds
+        diskWriteRate = Double(written) / seconds
+        Self.append(diskReadRate, to: &diskReadHistory)
+        Self.append(diskWriteRate, to: &diskWriteHistory)
+    }
+
+    private func sampleGPU() {
+        gpuUsage = GPUSampler.deviceUtilization()
+        if let gpuUsage {
+            Self.append(gpuUsage, to: &gpuHistory)
+        }
     }
 
     private func sampleCPU() {
