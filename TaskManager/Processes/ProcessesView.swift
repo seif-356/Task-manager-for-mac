@@ -19,6 +19,8 @@ struct ProcessNode: Identifiable {
     let cpu: Double?
     let memory: UInt64?
     let diskRate: Double?
+    let networkRate: Double?
+    let gpu: Double?
     let children: [ProcessNode]
     /// For apps: all of the app's processes, even when a search hides some.
     let processCount: Int
@@ -93,6 +95,7 @@ struct ProcessesView: View {
         HStack(spacing: 16) {
             Label("CPU \(Format.percent(monitor.cpuUsage))", systemImage: "cpu")
             Label("Memory \(Format.percent(monitor.memoryPercent))", systemImage: "memorychip")
+            Label("GPU \(store.gpuUtilization.map(Format.percent) ?? "—")", systemImage: "cpu.fill")
             Label("\(tree.processCount) processes", systemImage: "square.stack.3d.up")
             Spacer()
             TextField("Search name or PID", text: $search)
@@ -125,6 +128,16 @@ struct ProcessesView: View {
                 Text(value(node, node.diskRate.map(Format.rate))).monospacedDigit()
             }
             .width(min: 70, ideal: 100)
+
+            TableColumn("Network", value: \.networkRate, comparator: NilsLastComparator<Double>()) { node in
+                Text(value(node, node.networkRate.map(Format.rate))).monospacedDigit()
+            }
+            .width(min: 70, ideal: 100)
+
+            TableColumn("GPU", value: \.gpu, comparator: NilsLastComparator<Double>()) { node in
+                Text(value(node, node.gpu.map(Format.percent))).monospacedDigit()
+            }
+            .width(min: 50, ideal: 70)
         } rows: {
             DisclosureTableRow(sectionNode("apps", "Apps", count: tree.apps.count), isExpanded: $showApps) {
                 ForEach(tree.apps) { app in
@@ -260,6 +273,8 @@ struct ProcessesView: View {
                 cpu: total(members.map(\.cpu)),
                 memory: total(members.map(\.memory)),
                 diskRate: total(members.map(\.diskRate)),
+                networkRate: total(members.map(\.networkRate)),
+                gpu: total(members.map(\.gpu)).map { min($0, 100) },
                 children: shown.map { processNode($0) }.sorted(using: sortOrder),
                 processCount: members.count
             )
@@ -288,6 +303,8 @@ struct ProcessesView: View {
             cpu: row.cpu,
             memory: row.memory,
             diskRate: row.diskRate,
+            networkRate: row.networkRate,
+            gpu: row.gpu,
             children: [],
             processCount: 1
         )
@@ -303,6 +320,8 @@ struct ProcessesView: View {
             cpu: nil,
             memory: nil,
             diskRate: nil,
+            networkRate: nil,
+            gpu: nil,
             children: [],
             processCount: count
         )

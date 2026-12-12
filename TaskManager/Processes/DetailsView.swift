@@ -120,6 +120,16 @@ struct DetailsView: View {
                 Text(row.diskRate.map(Format.rate) ?? "—").monospacedDigit()
             }
             .width(min: 70, ideal: 90)
+
+            TableColumn("Network", value: \.networkRate, comparator: NilsLastComparator<Double>()) { row in
+                Text(row.networkRate.map(Format.rate) ?? "—").monospacedDigit()
+            }
+            .width(min: 70, ideal: 90)
+
+            TableColumn("GPU", value: \.gpu, comparator: NilsLastComparator<Double>()) { row in
+                Text(row.gpu.map(Format.percent) ?? "—").monospacedDigit()
+            }
+            .width(min: 50, ideal: 60)
         }
         .contextMenu(forSelectionType: ProcessRow.ID.self) { ids in
             if let row = processRow(for: ids.first) {
