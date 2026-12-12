@@ -41,7 +41,7 @@ final class NetworkSampler: @unchecked Sendable {
             guard self.timer == nil else { return }
             let timer = DispatchSource.makeTimerSource(queue: self.queue)
             timer.schedule(deadline: .now(), repeating: self.launchInterval)
-            timer.setEventHandler { [weak self] in self?.launchRun() }
+            timer.setEventHandler { self.launchRun() } // `shared` lives for the whole app.
             self.timer = timer
             timer.resume()
         }
