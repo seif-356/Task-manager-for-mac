@@ -24,6 +24,8 @@ struct StartupItem: Identifiable {
     let isReadable: Bool
     let runAtLoad: Bool
     let keepAlive: KeepAlive
+    /// Timer or file triggers, e.g. "Every 15 min", "On schedule", "On file change".
+    let otherTrigger: String?
     let disabledInPlist: Bool
     /// launchd's own enable/disable override, which wins over the plist's `Disabled` key.
     let overrideDisabled: Bool?
@@ -46,6 +48,7 @@ struct StartupItem: Identifiable {
         if runAtLoad || keepAlive == .always {
             return kind == .systemDaemon ? "At boot" : "At login"
         }
+        if let otherTrigger { return otherTrigger }
         return keepAlive == .conditional ? "On condition" : "On demand"
     }
 
@@ -114,6 +117,7 @@ enum StartupScanner {
                     keepAlive = .no
                 }
                 let isDaemon = source.kind == .systemDaemon
+                let otherTrigger = Self.otherTrigger(values)
 
                 items.append(StartupItem(
                     plistPath: path,
@@ -123,6 +127,7 @@ enum StartupScanner {
                     isReadable: plist != nil,
                     runAtLoad: values["RunAtLoad"] as? Bool ?? false,
                     keepAlive: keepAlive,
+                    otherTrigger: otherTrigger,
                     disabledInPlist: values["Disabled"] as? Bool ?? false,
                     overrideDisabled: isDaemon ? systemOverrides?[label] : userOverrides?[label],
                     pid: isDaemon ? nil : running?[label]
@@ -143,6 +148,19 @@ enum StartupScanner {
         if result.status == 0 { return nil }
         let message = result.error.isEmpty ? result.output : result.error
         return message.isEmpty ? "launchctl exited with status \(result.status)." : message
+    }
+
+    /// Launches that aren't at login: on a timer, on a calendar schedule, or
+    /// when watched files change.
+    static func otherTrigger(_ values: [String: Any]) -> String? {
+        if let seconds = (values["StartInterval"] as? NSNumber)?.intValue, seconds > 0 {
+            if seconds % 3600 == 0 { return "Every \(seconds / 3600) h" }
+            if seconds % 60 == 0 { return "Every \(seconds / 60) min" }
+            return "Every \(seconds) s"
+        }
+        if values["StartCalendarInterval"] != nil { return "On schedule" }
+        if values["WatchPaths"] != nil || values["QueueDirectories"] != nil { return "On file change" }
+        return nil
     }
 
     private static func readPlist(_ path: String) -> [String: Any]? {

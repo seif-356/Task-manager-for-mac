@@ -8,6 +8,7 @@ A Windows-style Task Manager for macOS, written in SwiftUI.
 - **Apps**: every app with a Dock icon, with all of its helper processes grouped under it and their CPU, memory and disk added up. Expand an app to see its processes.
 - **Background processes**: your other processes (menu bar apps, agents, command-line tools).
 - **macOS processes**: system processes owned by root or other users.
+- Columns: CPU, Memory, Disk, **Network** (received + sent) and **GPU** (share of the GPU's time), plus whole-Mac CPU, memory and GPU totals above the list.
 - End Task / Force Quit on an app ends the whole app; on a single row, just that process.
 
 **Details**
@@ -56,6 +57,8 @@ No Apple Developer account is needed to run it on your own Mac (it is signed to 
 ## Known limitations
 
 - **System processes have less detail.** macOS only lets a normal app read your own processes directly. For root/system processes, CPU and memory come from the built-in `ps` tool (memory is resident size, CPU is a short average) and disk activity isn't available.
+- **Network figures update every ~2.5 seconds** (the first ones appear about 8 seconds after launch). They come from macOS's `nettop` tool, run once every 2.5 s: its continuous mode uses more than a full CPU core, while a single run costs ~0.02 s of CPU.
+- **GPU figures** come from the per-process GPU time macOS records for Metal apps; they add up to the GPU's overall utilization.
 - **App grouping uses a private macOS function** (`responsibility_get_pid_responsible_for_pid`) to find which app a helper belongs to, e.g. Safari's web content processes. If it ever disappears, grouping falls back to parent processes.
 - **System daemons are read-only.** Changing them needs administrator rights.
 - **Login items added through System Settings aren't listed.** macOS doesn't expose that list to other apps.

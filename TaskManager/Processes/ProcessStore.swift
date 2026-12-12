@@ -18,6 +18,10 @@ struct ProcessRow: Identifiable {
     let memory: UInt64?
     /// Disk read + write, bytes per second. Nil = unknown (system processes).
     let diskRate: Double?
+    /// Network received + sent, bytes per second. Nil = unknown (nettop unavailable).
+    let networkRate: Double?
+    /// Percent of the GPU's time spent on this process. Nil = unknown.
+    let gpu: Double?
     /// Mach start time, when readable. Used to make sure a PID wasn't reused.
     let startTime: UInt64?
 
@@ -46,8 +50,11 @@ final class ProcessStore {
     }
 
     private(set) var processes: [ProcessRow] = []
+    /// Whole-GPU busy percentage, nil if unknown.
+    private(set) var gpuUtilization: Double?
 
     @ObservationIgnored private var previous: [pid_t: Counters] = [:]
+    @ObservationIgnored private var previousGPU: [pid_t: UInt64] = [:]
     @ObservationIgnored private var previousTime: UInt64 = 0
     @ObservationIgnored private var userNames: [uid_t: String] = [:]
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -66,6 +73,7 @@ final class ProcessStore {
 
     func start() {
         guard task == nil else { return }
+        NetworkSampler.shared.start()
         task = Task {
             while !Task.isCancelled {
                 await self.refresh()
@@ -82,9 +90,10 @@ final class ProcessStore {
         defer { isRefreshing = false }
 
         let ratio = ticksToNanos
-        let (raw, now) = await Task.detached(priority: .utility) {
-            (ProcessSampler.snapshot(ticksToNanos: ratio), DispatchTime.now().uptimeNanoseconds)
+        let (raw, gpuSample, now) = await Task.detached(priority: .utility) {
+            (ProcessSampler.snapshot(ticksToNanos: ratio), GPUSampler.sample(), DispatchTime.now().uptimeNanoseconds)
         }.value
+        let network = NetworkSampler.shared.snapshot()
 
         let elapsedNanos = (previousTime == 0 || now <= previousTime) ? 0 : Double(now - previousTime)
 
@@ -149,6 +158,16 @@ final class ProcessStore {
                 memory = fallback.residentBytes
             }
 
+            // GPU: share of the GPU's time since the last refresh.
+            var gpu: Double?
+            if let gpuSample {
+                gpu = 0
+                if let nanos = gpuSample.gpuNanosByPID[process.pid],
+                   let before = previousGPU[process.pid], nanos >= before, elapsedNanos > 0 {
+                    gpu = min(Double(nanos - before) / elapsedNanos * 100, 100)
+                }
+            }
+
             rows.append(ProcessRow(
                 pid: process.pid,
                 parentPID: process.parentPID,
@@ -161,12 +180,17 @@ final class ProcessStore {
                 cpu: cpu.map { min($0, 100) },
                 memory: memory,
                 diskRate: diskRate,
+                // Processes nettop doesn't list have no network activity.
+                networkRate: network.map { $0[process.pid]?.total ?? 0 },
+                gpu: gpu,
                 startTime: process.usage?.startTime
             ))
         }
 
         previous = counters
+        previousGPU = gpuSample?.gpuNanosByPID ?? [:]
         previousTime = now
+        gpuUtilization = gpuSample?.deviceUtilization
         processes = rows
     }
 
