@@ -64,7 +64,10 @@ struct StartupItem: Identifiable {
     var startsText: String {
         guard isReadable else { return "—" }
         if runAtLoad || keepAlive == .always {
-            return kind == .systemDaemon ? "At boot" : "At login"
+            let start = kind == .systemDaemon ? "At boot" : "At login"
+            // e.g. "At login, every 1 h"
+            guard let otherTrigger else { return start }
+            return start + ", " + otherTrigger.prefix(1).lowercased() + otherTrigger.dropFirst()
         }
         if let otherTrigger { return otherTrigger }
         return keepAlive == .conditional ? "On condition" : "On demand"

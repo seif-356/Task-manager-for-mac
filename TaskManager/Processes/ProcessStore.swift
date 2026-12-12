@@ -169,9 +169,9 @@ final class ProcessStore {
 
             // GPU: share of the GPU's time since the last refresh.
             var gpu: Double?
-            if let gpuSample {
+            if let gpuNanosByPID = gpuSample?.gpuNanosByPID {
                 gpu = 0
-                if let nanos = gpuSample.gpuNanosByPID[process.pid],
+                if let nanos = gpuNanosByPID[process.pid],
                    let before = previousGPU[process.pid], nanos >= before, elapsedNanos > 0 {
                     gpu = min(Double(nanos - before) / elapsedNanos * 100, 100)
                 }

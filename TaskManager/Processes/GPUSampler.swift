@@ -10,8 +10,9 @@ import IOKit
 /// `PerformanceStatistics` holds the overall "Device Utilization %".
 enum GPUSampler {
     struct Snapshot {
-        /// Total GPU time per process so far, in nanoseconds.
-        let gpuNanosByPID: [pid_t: UInt64]
+        /// Total GPU time per process so far, in nanoseconds. Nil when the GPU
+        /// driver doesn't record per-process time (e.g. some Intel Macs).
+        let gpuNanosByPID: [pid_t: UInt64]?
         /// Whole-GPU busy percentage (what Activity Monitor's GPU History shows).
         let deviceUtilization: Double?
     }
@@ -27,6 +28,7 @@ enum GPUSampler {
         var gpuNanosByPID: [pid_t: UInt64] = [:]
         var utilization: Double?
         var foundAccelerator = false
+        var foundCounters = false
 
         while case let service = IOIteratorNext(services), service != 0 {
             defer { IOObjectRelease(service) }
@@ -46,6 +48,7 @@ enum GPUSampler {
                 guard let creator = property(client, "IOUserClientCreator") as? String,
                       let pid = pidFromCreator(creator),
                       let usage = property(client, "AppUsage") as? [[String: Any]] else { continue }
+                foundCounters = true
                 let nanos = usage.reduce(UInt64(0)) { total, entry in
                     total &+ ((entry["accumulatedGPUTime"] as? NSNumber)?.uint64Value ?? 0)
                 }
@@ -53,7 +56,8 @@ enum GPUSampler {
             }
         }
 
-        return foundAccelerator ? Snapshot(gpuNanosByPID: gpuNanosByPID, deviceUtilization: utilization) : nil
+        guard foundAccelerator else { return nil }
+        return Snapshot(gpuNanosByPID: foundCounters ? gpuNanosByPID : nil, deviceUtilization: utilization)
     }
 
     /// Just the whole-GPU busy percentage (cheaper than `sample()`).
