@@ -213,10 +213,6 @@ struct ProcessesView: View {
                 Label("Network data unavailable: macOS's nettop tool isn't responding.", systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
                     .foregroundStyle(.orange)
-            } else {
-                Text("Usage of system processes comes from macOS's ps tool; their disk activity isn't available.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
             Spacer()
             Button("Force Quit") {

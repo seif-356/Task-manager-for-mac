@@ -152,11 +152,6 @@ struct DetailsView: View {
         return HStack {
             Text("\(count) processes")
                 .foregroundStyle(.secondary)
-            if scope == .all {
-                Text("— means macOS doesn't report that value to normal apps (disk usage of system processes).")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
             Spacer()
             Button("Force Quit") {
                 if let row = processRow(for: selection) { pendingEnd = PendingEnd(row: row, mode: .force) }
