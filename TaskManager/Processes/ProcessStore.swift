@@ -82,10 +82,14 @@ final class ProcessStore {
 
     /// Pauses sampling (the window is closed). The next refresh starts fresh
     /// rather than averaging over the pause.
-    func stop() {
+    /// `stopNetwork: false` keeps the cheap network sampler running so the
+    /// Network column has data the moment the window is visible again.
+    func stop(stopNetwork: Bool = true) {
         task?.cancel()
         task = nil
-        NetworkSampler.shared.stop()
+        if stopNetwork {
+            NetworkSampler.shared.stop()
+        }
         previous = [:]
         previousGPU = [:]
         previousTime = 0

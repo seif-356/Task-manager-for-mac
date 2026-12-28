@@ -36,7 +36,7 @@ final class AppModel {
         if isVisible {
             processes.start()
         } else {
-            processes.stop()
+            processes.stop(stopNetwork: false)
         }
     }
 
