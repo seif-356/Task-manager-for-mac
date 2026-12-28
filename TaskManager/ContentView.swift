@@ -1,25 +1,34 @@
+import AppKit
 import SwiftUI
 
 struct ContentView: View {
-    @State private var processes = ProcessStore()
-    @State private var system = SystemMonitor()
-    @State private var startup = StartupStore()
+    @Environment(\.openWindow) private var openWindow
+    private let model = AppModel.shared
 
     var body: some View {
         TabView {
-            ProcessesView(store: processes, monitor: system)
+            ProcessesView(store: model.processes, monitor: model.system)
                 .tabItem { Label("Processes", systemImage: "list.bullet.rectangle") }
-            PerformanceView(monitor: system)
+            PerformanceView(monitor: model.system)
                 .tabItem { Label("Performance", systemImage: "waveform.path.ecg") }
-            StartupView(store: startup)
+            StartupView(store: model.startup)
                 .tabItem { Label("Startup Items", systemImage: "power") }
-            DetailsView(store: processes)
+            DetailsView(store: model.processes)
                 .tabItem { Label("Details", systemImage: "tablecells") }
         }
         .padding(.top, 8)
         .onAppear {
-            processes.start()
-            system.start()
+            model.openMainWindow = { openWindow(id: "main") }
+            model.startSampling()
+        }
+        .onDisappear {
+            model.stopSampling()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { note in
+            guard let window = note.object as? NSWindow,
+                  window.canBecomeMain, // the Task Manager window, not a menu or panel
+                  window.isVisible || window.isMiniaturized else { return }
+            model.windowVisibilityChanged(isVisible: window.occlusionState.contains(.visible) && !window.isMiniaturized)
         }
     }
 }

@@ -8,16 +8,33 @@ struct TaskManagerApp: App {
     var body: some Scene {
         Window("Task Manager", id: "main") {
             ContentView()
-                .frame(minWidth: 820, minHeight: 520)
+                .frame(minWidth: 900, minHeight: 520)
         }
-        .defaultSize(width: 1000, height: 640)
+        .defaultSize(width: 1080, height: 660)
+        .commands {
+            CommandGroup(after: .appSettings) {
+                OpenAtLoginToggle()
+            }
+        }
     }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    // Like Task Manager on Windows: closing the window quits the app.
+    private var hotKey: GlobalHotKey?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Ctrl+Shift+Esc from anywhere, like on Windows.
+        hotKey = GlobalHotKey.controlShiftEscape {
+            MainActor.assumeIsolated {
+                AppModel.shared.showMainWindow()
+            }
+        }
+    }
+
+    // Keep running after the window closes so Ctrl+Shift+Esc can bring it
+    // back instantly. Quit with ⌘Q. Sampling pauses while the window is closed.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        false
     }
 
     func applicationWillTerminate(_ notification: Notification) {

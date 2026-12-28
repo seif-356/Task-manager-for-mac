@@ -50,8 +50,6 @@ final class ProcessStore {
     }
 
     private(set) var processes: [ProcessRow] = []
-    /// Whole-GPU busy percentage, nil if unknown.
-    private(set) var gpuUtilization: Double?
 
     @ObservationIgnored private var previous: [pid_t: Counters] = [:]
     @ObservationIgnored private var previousGPU: [pid_t: UInt64] = [:]
@@ -80,6 +78,21 @@ final class ProcessStore {
                 try? await Task.sleep(for: .seconds(1.5))
             }
         }
+    }
+
+    /// Pauses sampling (the window is closed). The next refresh starts fresh
+    /// rather than averaging over the pause.
+    /// `stopNetwork: false` keeps the cheap network sampler running so the
+    /// Network column has data the moment the window is visible again.
+    func stop(stopNetwork: Bool = true) {
+        task?.cancel()
+        task = nil
+        if stopNetwork {
+            NetworkSampler.shared.stop()
+        }
+        previous = [:]
+        previousGPU = [:]
+        previousTime = 0
     }
 
     /// The ~3 system calls per process run off the main thread;
@@ -130,7 +143,7 @@ final class ProcessStore {
 
         for process in raw {
             let app = apps[process.pid]
-            let name = app?.localizedName
+            let name = Self.cleanName(app?.localizedName)
                 ?? process.path.map { ($0 as NSString).lastPathComponent }
                 ?? process.command
 
@@ -160,9 +173,9 @@ final class ProcessStore {
 
             // GPU: share of the GPU's time since the last refresh.
             var gpu: Double?
-            if let gpuSample {
+            if let gpuNanosByPID = gpuSample?.gpuNanosByPID {
                 gpu = 0
-                if let nanos = gpuSample.gpuNanosByPID[process.pid],
+                if let nanos = gpuNanosByPID[process.pid],
                    let before = previousGPU[process.pid], nanos >= before, elapsedNanos > 0 {
                     gpu = min(Double(nanos - before) / elapsedNanos * 100, 100)
                 }
@@ -190,8 +203,19 @@ final class ProcessStore {
         previous = counters
         previousGPU = gpuSample?.gpuNanosByPID ?? [:]
         previousTime = now
-        gpuUtilization = gpuSample?.deviceUtilization
         processes = rows
+    }
+
+    /// Some apps report invisible names (MediaRemoteUIService's is a lone
+    /// left-to-right mark), which shows as a blank row. Strip invisible
+    /// characters; nil means "use the program's file name instead".
+    static func cleanName(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let visible = raw.unicodeScalars.filter {
+            $0.properties.generalCategory != .format && $0.properties.generalCategory != .control
+        }
+        let cleaned = String(String.UnicodeScalarView(visible)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? nil : cleaned
     }
 
     /// Returns an error message, or nil on success.

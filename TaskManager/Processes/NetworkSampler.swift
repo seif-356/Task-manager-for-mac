@@ -27,12 +27,20 @@ final class NetworkSampler: @unchecked Sendable {
     private let lock = NSLock()
     private var latestRates: [pid_t: Rate] = [:]
     private var latestUpdate: Date?
+    private var failing = false
 
     // Only touched on `queue`.
     private var timer: DispatchSourceTimer?
     private var runs: [UUID: Process] = [:]
     private var previousTotals: [pid_t: (received: UInt64, sent: UInt64)] = [:]
     private var previousLaunch: Date?
+    private var consecutiveFailures = 0
+    private var lastAttempt = Date.distantPast
+
+    /// A run normally takes ~5 s; a hung one is killed after this.
+    private let runTimeLimit: TimeInterval = 20
+    /// After repeated failures, retry this rarely instead of every few seconds.
+    private let failureRetryInterval: TimeInterval = 30
 
     private init() {}
 
@@ -59,6 +67,13 @@ final class NetworkSampler: @unchecked Sendable {
         }
     }
 
+    /// True when nettop keeps failing (missing, hanging or printing nothing).
+    var isFailing: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return failing
+    }
+
     /// Latest bytes-per-second by PID, or nil while no fresh data is
     /// available (nettop missing, failing, or the first two runs not done yet).
     func snapshot() -> [pid_t: Rate]? {
@@ -72,6 +87,8 @@ final class NetworkSampler: @unchecked Sendable {
 
     private func launchRun() {
         guard runs.count < maxConcurrentRuns else { return }
+        if consecutiveFailures >= 3, Date().timeIntervalSince(lastAttempt) < failureRetryInterval { return }
+        lastAttempt = Date()
 
         let nettop = Process()
         nettop.executableURL = URL(fileURLWithPath: "/usr/bin/nettop")
@@ -84,11 +101,18 @@ final class NetworkSampler: @unchecked Sendable {
         do {
             try nettop.run()
         } catch {
+            noteResult(succeeded: false)
             return
         }
         let id = UUID()
         let launched = Date()
         runs[id] = nettop
+
+        // Never let a hung run hold its slot (which would stop all updates).
+        queue.asyncAfter(deadline: .now() + runTimeLimit) { [weak self] in
+            guard let run = self?.runs[id], run.isRunning else { return }
+            run.terminate()
+        }
 
         // Read on another thread so a large output can never fill the pipe and
         // block nettop; EOF arrives when nettop exits.
@@ -99,11 +123,20 @@ final class NetworkSampler: @unchecked Sendable {
             self?.queue.async {
                 guard let self else { return }
                 self.runs[id] = nil
-                if succeeded {
-                    self.record(Self.parse(data), launchedAt: launched)
+                let totals = succeeded ? Self.parse(data) : [:]
+                self.noteResult(succeeded: !totals.isEmpty)
+                if !totals.isEmpty {
+                    self.record(totals, launchedAt: launched)
                 }
             }
         }
+    }
+
+    private func noteResult(succeeded: Bool) {
+        consecutiveFailures = succeeded ? 0 : consecutiveFailures + 1
+        lock.lock()
+        failing = consecutiveFailures >= 3
+        lock.unlock()
     }
 
     /// Turns a new snapshot of running totals into rates against the previous one.

@@ -93,9 +93,9 @@ struct ProcessesView: View {
 
     private func header(_ tree: Tree) -> some View {
         HStack(spacing: 16) {
-            Label("CPU \(Format.percent(monitor.cpuUsage))", systemImage: "cpu")
-            Label("Memory \(Format.percent(monitor.memoryPercent))", systemImage: "memorychip")
-            Label("GPU \(store.gpuUtilization.map(Format.percent) ?? "—")", systemImage: "cpu.fill")
+            // Its own view: the totals change every second, and reading them
+            // here would rebuild the whole process table every second too.
+            SystemTotals(monitor: monitor)
             Label("\(tree.processCount) processes", systemImage: "square.stack.3d.up")
             Spacer()
             TextField("Search name or PID", text: $search)
@@ -209,9 +209,15 @@ struct ProcessesView: View {
         let node = selection.flatMap { tree.index[$0] }
         let canEnd = node?.target?.canEnd == true
         return HStack {
-            Text("Usage of system processes comes from macOS's ps tool; their disk activity isn't available.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            if NetworkSampler.shared.isFailing {
+                Label("Network data unavailable: macOS's nettop tool isn't responding.", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            } else {
+                Text("Usage of system processes comes from macOS's ps tool; their disk activity isn't available.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             Spacer()
             Button("Force Quit") {
                 if let node { requestEnd(node, mode: .force) }
@@ -375,5 +381,18 @@ struct ProcessesView: View {
             message += " It has \(pending.processCount) processes; its helpers normally close with it."
         }
         return message
+    }
+}
+
+/// Whole-Mac CPU, memory and GPU above the process list.
+private struct SystemTotals: View {
+    let monitor: SystemMonitor
+
+    var body: some View {
+        HStack(spacing: 16) {
+            Label("CPU \(Format.percent(monitor.cpuUsage))", systemImage: "cpu")
+            Label("Memory \(Format.percent(monitor.memoryPercent))", systemImage: "memorychip")
+            Label("GPU \(monitor.gpuUsage.map(Format.percent) ?? "—")", systemImage: "cpu.fill")
+        }
     }
 }
