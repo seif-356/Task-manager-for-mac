@@ -29,11 +29,22 @@ final class AppModel {
         system.stop()
     }
 
+    /// While the window is open but fully covered or minimized, pause the
+    /// process list (the expensive part) and keep the cheap Performance graphs
+    /// recording so they have no gap when the window comes back.
+    func windowVisibilityChanged(isVisible: Bool) {
+        if isVisible {
+            processes.start()
+        } else {
+            processes.stop()
+        }
+    }
+
     /// Brings the Task Manager window to the front, reopening it if closed.
     func showMainWindow() {
         NSApp.activate(ignoringOtherApps: true)
         if let window = NSApp.windows.first(where: { window in
-            window.identifier?.rawValue.contains("main") == true && (window.isVisible || window.isMiniaturized)
+            window.canBecomeMain && (window.isVisible || window.isMiniaturized)
         }) {
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)

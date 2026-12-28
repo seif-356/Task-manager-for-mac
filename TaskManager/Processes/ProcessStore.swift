@@ -139,7 +139,7 @@ final class ProcessStore {
 
         for process in raw {
             let app = apps[process.pid]
-            let name = app?.localizedName
+            let name = Self.cleanName(app?.localizedName)
                 ?? process.path.map { ($0 as NSString).lastPathComponent }
                 ?? process.command
 
@@ -200,6 +200,18 @@ final class ProcessStore {
         previousGPU = gpuSample?.gpuNanosByPID ?? [:]
         previousTime = now
         processes = rows
+    }
+
+    /// Some apps report invisible names (MediaRemoteUIService's is a lone
+    /// left-to-right mark), which shows as a blank row. Strip invisible
+    /// characters; nil means "use the program's file name instead".
+    static func cleanName(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let visible = raw.unicodeScalars.filter {
+            $0.properties.generalCategory != .format && $0.properties.generalCategory != .control
+        }
+        let cleaned = String(String.UnicodeScalarView(visible)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? nil : cleaned
     }
 
     /// Returns an error message, or nil on success.
