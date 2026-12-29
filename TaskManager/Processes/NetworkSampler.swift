@@ -98,6 +98,15 @@ final class NetworkSampler: @unchecked Sendable {
         nettop.standardError = FileHandle.nullDevice
         nettop.standardInput = FileHandle.nullDevice
 
+        // A run is done when nettop has exited AND its output is fully read.
+        // (Not waitUntilExit(): on macOS 27 it was seen blocking forever after
+        // nettop had already exited, which left both slots taken and stopped
+        // all network updates.)
+        let finished = DispatchGroup()
+        let collected = OutputBox()
+        finished.enter()
+        nettop.terminationHandler = { _ in finished.leave() }
+
         do {
             try nettop.run()
         } catch {
@@ -108,27 +117,34 @@ final class NetworkSampler: @unchecked Sendable {
         let launched = Date()
         runs[id] = nettop
 
-        // Never let a hung run hold its slot (which would stop all updates).
-        queue.asyncAfter(deadline: .now() + runTimeLimit) { [weak self] in
-            guard let run = self?.runs[id], run.isRunning else { return }
-            run.terminate()
-        }
-
         // Read on another thread so a large output can never fill the pipe and
         // block nettop; EOF arrives when nettop exits.
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let data = output.fileHandleForReading.readDataToEndOfFile()
-            nettop.waitUntilExit()
+        finished.enter()
+        DispatchQueue.global(qos: .utility).async {
+            collected.data = output.fileHandleForReading.readDataToEndOfFile()
+            finished.leave()
+        }
+
+        finished.notify(queue: queue) { [weak self] in
+            // Gone already if stop() or the time limit below freed the slot.
+            guard let self, self.runs.removeValue(forKey: id) != nil else { return }
             let succeeded = nettop.terminationReason == .exit && nettop.terminationStatus == 0
-            self?.queue.async {
-                guard let self else { return }
-                self.runs[id] = nil
-                let totals = succeeded ? Self.parse(data) : [:]
-                self.noteResult(succeeded: !totals.isEmpty)
-                if !totals.isEmpty {
-                    self.record(totals, launchedAt: launched)
-                }
+            let totals = succeeded ? Self.parse(collected.data) : [:]
+            self.noteResult(succeeded: !totals.isEmpty)
+            if !totals.isEmpty {
+                self.record(totals, launchedAt: launched)
             }
+        }
+
+        // Whatever happens to this run, free its slot after the time limit so
+        // the sampler can never stall for good.
+        queue.asyncAfter(deadline: .now() + runTimeLimit) { [weak self] in
+            guard let self, let run = self.runs.removeValue(forKey: id) else { return }
+            if run.isRunning {
+                run.terminate()
+                kill(run.processIdentifier, SIGKILL)
+            }
+            self.noteResult(succeeded: false)
         }
     }
 
@@ -184,4 +200,10 @@ final class NetworkSampler: @unchecked Sendable {
         }
         return totals
     }
+}
+
+/// Hands a run's output from the reading thread to the completion handler
+/// (the DispatchGroup orders the write before the read).
+private final class OutputBox: @unchecked Sendable {
+    var data = Data()
 }
