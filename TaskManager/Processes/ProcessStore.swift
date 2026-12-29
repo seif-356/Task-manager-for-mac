@@ -74,10 +74,32 @@ final class ProcessStore {
         NetworkSampler.shared.start()
         task = Task {
             while !Task.isCancelled {
-                await self.refresh()
+                // While the window is covered or minimized, skip the expensive
+                // refresh (checked every tick rather than via notifications,
+                // which can be missed and leave the list frozen).
+                if Self.isWindowShowing() {
+                    await self.refresh()
+                } else {
+                    self.resetBaselines()
+                }
                 try? await Task.sleep(for: .seconds(1.5))
             }
         }
+    }
+
+    /// True when the Task Manager window is on screen and at least partly visible.
+    static func isWindowShowing() -> Bool {
+        NSApp.windows.contains { window in
+            window.canBecomeMain && window.isVisible && !window.isMiniaturized
+                && window.occlusionState.contains(.visible)
+        }
+    }
+
+    /// The next refresh starts fresh instead of averaging over a pause.
+    private func resetBaselines() {
+        previous = [:]
+        previousGPU = [:]
+        previousTime = 0
     }
 
     /// Pauses sampling (the window is closed). The next refresh starts fresh
