@@ -24,11 +24,5 @@ struct ContentView: View {
         .onDisappear {
             model.stopSampling()
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { note in
-            guard let window = note.object as? NSWindow,
-                  window.canBecomeMain, // the Task Manager window, not a menu or panel
-                  window.isVisible || window.isMiniaturized else { return }
-            model.windowVisibilityChanged(isVisible: window.occlusionState.contains(.visible) && !window.isMiniaturized)
-        }
     }
 }

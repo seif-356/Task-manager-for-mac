@@ -29,16 +29,6 @@ final class AppModel {
         system.stop()
     }
 
-    /// While the window is open but fully covered or minimized, pause the
-    /// process list (the expensive part) and keep the cheap Performance graphs
-    /// recording so they have no gap when the window comes back.
-    func windowVisibilityChanged(isVisible: Bool) {
-        if isVisible {
-            processes.start()
-        } else {
-            processes.stop(stopNetwork: false)
-        }
-    }
 
     /// Brings the Task Manager window to the front, reopening it if closed.
     func showMainWindow() {
